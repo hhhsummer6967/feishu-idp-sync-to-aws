@@ -1,0 +1,9 @@
+{
+  "auto_assign_departments": ["产品部", "技术部", "数据分析部"],
+  "protected_groups": ["Quick-AdminPro", "Quick-AuthorPro", "Quick-Reader"],
+  "default_quick_group": "Quick-ReaderPro",
+  "email_domain_filter": "",
+  "exclude_user_types": ["external", "bot"],
+  "safety_threshold_percent": 20,
+  "dry_run": true
+}

@@ -1,0 +1,111 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Feishu to IAM Identity Center user sync
+
+Parameters:
+  FeishuAppId:
+    Type: String
+    Description: Feishu App ID
+  ScimEndpoint:
+    Type: String
+    Description: IAM Identity Center SCIM endpoint URL
+  SecretName:
+    Type: String
+    Default: feishu-idc-sync-secrets
+    Description: Secrets Manager secret (must contain feishu_app_secret and scim_token)
+  CodeS3Bucket:
+    Type: String
+    Description: S3 bucket containing code ZIP and config file
+  CodeS3Key:
+    Type: String
+    Default: feishu-idc-sync.zip
+  ConfigS3Key:
+    Type: String
+    Default: feishu-idc-sync-config.json
+    Description: S3 key for the business config JSON file
+  ScheduleRate:
+    Type: String
+    Default: rate(30 minutes)
+
+Resources:
+  AlertTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: feishu-idc-sync-alerts
+
+  LambdaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: feishu-idc-sync-role
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: SyncPermissions
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${SecretName}*'
+              - Effect: Allow
+                Action: sns:Publish
+                Resource: !Ref AlertTopic
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                Resource: !Sub 'arn:aws:s3:::${CodeS3Bucket}/${ConfigS3Key}'
+
+  SyncFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: feishu-idc-sync
+      Handler: lambda_function.handler
+      Runtime: python3.12
+      Timeout: 300
+      MemorySize: 256
+      Role: !GetAtt LambdaRole.Arn
+      Code:
+        S3Bucket: !Ref CodeS3Bucket
+        S3Key: !Ref CodeS3Key
+      Environment:
+        Variables:
+          FEISHU_APP_ID: !Ref FeishuAppId
+          SCIM_ENDPOINT: !Ref ScimEndpoint
+          SECRET_NAME: !Ref SecretName
+          CONFIG_S3_BUCKET: !Ref CodeS3Bucket
+          CONFIG_S3_KEY: !Ref ConfigS3Key
+          SNS_TOPIC_ARN: !Ref AlertTopic
+
+  ScheduleRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: feishu-idc-sync-schedule
+      ScheduleExpression: !Ref ScheduleRate
+      State: ENABLED
+      Targets:
+        - Id: SyncLambda
+          Arn: !GetAtt SyncFunction.Arn
+
+  SchedulePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref SyncFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt ScheduleRule.Arn
+
+Outputs:
+  FunctionArn:
+    Value: !GetAtt SyncFunction.Arn
+  AlertTopicArn:
+    Value: !Ref AlertTopic
+    Description: Subscribe to this topic for sync alerts
+  ConfigFileLocation:
+    Value: !Sub 's3://${CodeS3Bucket}/${ConfigS3Key}'
+    Description: Edit this file to change sync behavior without redeployment
